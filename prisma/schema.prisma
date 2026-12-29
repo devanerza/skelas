@@ -1,0 +1,400 @@
+// Academic Scheduling Platform - Prisma Schema
+// Generic academic structure with multi-tenant isolation
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+// ---------------------------------------------------------------------------
+// Core Tenant / Institution Model
+// ---------------------------------------------------------------------------
+model Institution {
+  id          String    @id @default(uuid())
+  name        String
+  slug        String    @unique
+  description String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  // Subscription and billing
+  subscriptionPlan SubscriptionPlan  @default(BASIC)
+  status           String        @default(ACTIVE)   // ACTIVE, SUSPENDED, CANCELLED
+  trialEndsAt      DateTime?   
+
+  // Tenant configuration (references tenant_settings via 1:1)
+  tenantSettings   TenantSettings @relation(fields: [id], references: [institutionId], onDelete: CASCADE)
+
+  // Relations
+  users           User[]        @relation("TenantUsers")
+  learningGroups  LearningGroup[]
+  subjects        Subject[]
+  instructors     Instructor[]
+  scheduleSessions ScheduleSession[]
+  locations       Location[]
+  auditLogs       AuditLog[]
+}
+
+// Subscription plans
+enum SubscriptionPlan {
+  BASIC
+  PROFESSIONAL
+  ENTERPRISE
+}
+
+// ---------------------------------------------------------------------------
+// User / Auth Model (simplified - ties to tenant)
+// ---------------------------------------------------------------------------
+model User {
+  id            String    @id @default(uuid())
+  email         String    @unique
+  name          String?
+  emailVerified DateTime?
+  image         String?
+
+  // Tenant relationship - user belongs to one tenant via TenantUsers
+  tenantUsers   TenantUser[]
+}
+
+// Junction table for user-tenant relationship with roles
+model TenantUser {
+  id          String @id @default(uuid())
+  userId      String
+  institutionId String
+  role        String   // ADMIN, INSTRUCTOR, TEACHER, VIEWER
+  createdAt   DateTime @default(now())
+
+  user        User     @relation(onDelete: CASCADE)
+  institution Institution @relation("TenantUsers", fields: [institutionId], references: [id], onDelete: CASCADE)
+
+  // Unique constraint per tenant+user
+  @@ unique([userId, institutionId])
+}
+
+// ---------------------------------------------------------------------------
+// Generic Academic Structure Models
+// ---------------------------------------------------------------------------
+
+// Learning Group = collection of students following same learning path
+model LearningGroup {
+  id          String    @id @default(uuid())
+  name        String    // e.g., "Grade 5", "Class A", "DL 12 IPA"
+  code        String    // optional code/abbreviation
+  level       String?   // academic level/gjenjang (configurable, not hardcoded)
+  capacity    Int       // maximum students
+  institutionId String
+  institution Institution @relation(fields: [institutionId], references: [id], onDelete: CASCADE)
+
+  // Relations
+  scheduleSessions ScheduleSession[]
+  students         Student[]
+}
+
+// Subject / Learning Unit
+model Subject {
+  id          String    @id @default(uuid())
+  name        String    // e.g., "Mathematics", "Physics", "Bahasa Indonesia"
+  code        String?   // optional subject code
+  description String?
+  institutionId String
+  institution Institution @relation(fields: [institutionId], references: [id], onDelete: CASCADE)
+
+  // Relations
+  scheduleSessions ScheduleSession[]
+  learningUnits    LearningUnit[]
+}
+
+// Learning Unit (specific instance of subject for a learning group)
+model LearningUnit {
+  id          String    @id @default(uuid())
+  subjectId   String
+  subject     Subject   @relation(fields: [subjectId], references: [id], onDelete: SET NULL)
+  learningGroupId String
+  learningGroup LearningGroup @relation(fields: [learningGroupId], references: [id], onDelete: CASCADE)
+  semester      String?   // e.g., "Ganjil", "Genap", "1", "2"
+  credits       Int?      // credit units
+
+  // Unique: one learning unit per subject per group
+  @@ unique([subjectId, learningGroupId, semester])
+}
+
+// ---------------------------------------------------------------------------
+// Instructor Entity (generic, not homeschooling-specific)
+// ---------------------------------------------------------------------------
+model Instructor {
+  id          String    @id @default(uuid())
+  name        String    // instructor full name
+  nipp?       String?   // NIP/NIK/employee ID (optional)
+  email       String?   // optional
+  photo       String?   // optional URL
+  institutionId String
+  institution Institution @relation(fields: [institutionId], references: [id], onDelete: CASCADE)
+
+  // Instructor availability slots
+  availabilitySlots AvailabilitySlot[]
+
+  // Relations
+  scheduleSessions ScheduleSession[]
+}
+
+// Instructor availability
+model AvailabilitySlot {
+  id            String    @id @default(uuid())
+  instructorId  String
+  instructor    Instructor @relation(fields: [instructorId], references: [id], onDelete: CASCADE)
+  dayOfWeek     Int       // 0=Sunday, 1=Monday, ..., 6=Saturday (optional)
+  date          Date?     // specific date (optional, if dayOfWeek then null)
+  startTime     String    // e.g., "08:00"
+  endTime       String    // e.g., "10:00"
+  isAvailable   Boolean   @default(true)
+
+  // Unique: one availability slot per instructor per time slot
+  @@ unique([instructorId, dayOfWeek, startTime, endTime])
+}
+
+// ---------------------------------------------------------------------------
+// Resource / Location Entity (room/location generic)
+// ---------------------------------------------------------------------------
+model Location {
+  id          String    @id @default(uuid())
+  name        String    // e.g., "Room A", "Lab 1", "Gym", "Online"
+  code        String?   // optional location code
+  type        String    // "room", "online", "field", "gym", etc.
+  capacity    Int?      // maximum occupancy (null for online/virtual)
+  institutionId String
+  institution Institution @relation(fields: [institutionId], references: [id], onDelete: CASCADE)
+
+  // Relations
+  scheduleSessions ScheduleSession[]
+  roomAssignments  RoomAssignment[]
+}
+
+// Room assignment history
+model RoomAssignment {
+  id            String    @id @default(uuid())
+  locationId    String
+  location      Location   @relation(fields: [locationId], references: [id], onDelete: CASCADE)
+  sessionId     String
+  scheduleSession ScheduleSession @relation(fields: [sessionId], references: [id], onDelete: CASCADE)
+  assignedAt    DateTime  @default(now())
+
+  @@ unique([locationId, sessionId])
+}
+
+// ---------------------------------------------------------------------------
+// Schedule Session (the core scheduling entity)
+// ---------------------------------------------------------------------------
+model ScheduleSession {
+  id              String    @id @default(uuid())
+  institutionId   String
+  institution     Institution @relation(fields: [institutionId], references: [id], onDelete: CASCADE)
+
+  // Session identification
+  name            String    // e.g., "Mathematics Grade 5 Session 1"
+  code            String?   // optional session code
+  
+  // Time configuration - generic, configurable per tenant
+  schedulingPeriodConfig SchedulingPeriodConfig // JSON field for period type
+  
+  // Session timing
+  startDate       DateTime
+  endDate         DateTime
+  dayOfWeek       Int?      // 0=Sunday, 1=Monday, ..., 6=Saturday (for recurring)
+  startTime       String    // e.g., "08:00"
+  endTime         String    // e.g., "10:00"
+  durationMinutes Int       // session duration
+
+  // Subject and learning group
+  subjectId       String?
+  subject         Subject?  @relation(fields: [subjectId], references: [id], onDelete: SET NULL)
+  
+  learningGroupId String?
+  learningGroup   LearningGroup @relation(fields: [learningGroupId], references: [id], onDelete: SET NULL)
+
+  // Instructor
+  instructorId    String?
+  instructor       Instructor? @relation(fields: [instructorId], references: [id], onDelete: SET NULL)
+
+  // Resource/location
+  locationId      String?
+  location         Location?   @relation(fields: [locationId], references: [id], onDelete: SET NULL)
+
+  // Session type and delivery mode (configurable per tenant)
+  sessionType     String?   // e.g., "reguler", "private", "praktikum", "online", "onsite", "hybrid"
+  deliveryMode    String?   // e.g., "online", "onsite", "hybrid"
+
+  // Status
+  status          String    @default(SCHEDULED) // SCHEDULED, CONFIRMED, CANCELLED, RESCHEDULED
+  isRecurring     Boolean   @default(false)
+
+  // Timestamps
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  // Soft delete / versioning
+  version         Int       @default(1)
+
+  // Index for tenant-scoped queries
+  @@ index([institutionId, status])
+  @@ index([institutionId, startDate, endDate])
+}
+
+// ---------------------------------------------------------------------------
+// Scheduling Period Configuration (configurable per tenant)
+// ---------------------------------------------------------------------------
+model SchedulingPeriodConfig {
+  id              String    @id @default(uuid())
+  institutionId   String
+  institution     Institution @relation(fields: [institutionId], references: [id], onDelete: CASCADE)
+
+  // Period type: daily, weekly, monthly, semester, custom
+  periodType      String    // daily/weekly/monthly/semester/custom
+
+  // Daily cycle
+  daysOfWeek      Int[]?    // [1,2,3,4,5] for Mon-Fri
+  startTimeDaily  String?   // daily start time
+  endTimeDaily    String?   // daily end time
+
+  // Weekly cycle
+  weeksInCycle    Int?      // e.g., 1 for weekly, 4 for monthly
+  cycleStartDate  Date?     // when the cycle starts
+
+  // Semester/date range
+  semesterStart   Date?
+  semesterEnd     Date?
+  isCustomRange   Boolean   @default(false)
+  customStartDate Date?
+  customEndDate   Date?
+
+  // Configuration metadata
+  name            String    // e.g., "Weekly Schedule", "Monthly Cycle", "Semester 1"
+  description     String?
+
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@ unique([institutionId, periodType])
+}
+
+// ---------------------------------------------------------------------------
+// Tenant Settings (per-tenant configuration)
+// ---------------------------------------------------------------------------
+model TenantSettings {
+  id              String    @id @default(uuid())
+  institutionId   String    @unique   // 1:1 with Institution
+  institution     Institution @relation(fields: [institutionId], references: [id], onDelete: CASCADE)
+
+  // Scheduling period configuration
+  schedulingPeriod   String         // daily/weekly/monthly/semester/custom
+  schedulingWindowStart  Date?     // custom start if needed
+  schedulingWindowEnd    Date?     // custom end if needed
+
+  // Delivery mode configuration
+  deliveryModes     String[]       // ["online", "onsite", "hybrid"] - institution specific
+  defaultDeliveryMode String      // default delivery mode
+
+  // Session type configuration
+  sessionTypes      String[]       // ["reguler", "private", "praktikum", ...] - institution specific
+  defaultSessionType String       // default session type
+
+  // Multi-branch setting
+  multiBranch       Boolean        @default(false)
+
+  // Optimization priorities (weighted objective function)
+  optimizationPriorities Json        // JSON object with weights for each objective
+
+  // Feature flags
+  multiBranchEnabled    Boolean   @default(false)
+  instructorPreferencesEnabled Boolean @default(false)
+  studentAvailabilityEnabled Boolean @default(false)
+  advancedOptimizationEnabled Boolean @default(false)
+  analyticsDashboardEnabled   Boolean @default(false)
+
+  // Resource constraints
+  maxRoomsPerSession    Int?       // max rooms per session
+  maxCapacityOverride   Int?       // override room capacity
+
+  // Timestamps
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+}
+
+// ---------------------------------------------------------------------------
+// Student Model (basic - for group capacity tracking)
+// ---------------------------------------------------------------------------
+model Student {
+  id          String    @id @default(uuid())
+  firstName   String
+  lastName    String?
+  email       String?   // optional
+  institutionId String
+  institution Institution @relation(fields: [institutionId], references: [id], onDelete: CASCADE)
+  learningGroupId String?
+  learningGroup LearningGroup @relation(fields: [learningGroupId], references: [id], onDelete: SET NULL)
+
+  createdAt   DateTime  @default(now())
+}
+
+// ---------------------------------------------------------------------------
+// Audit Log (for cross-tenant access tracking)
+// ---------------------------------------------------------------------------
+model AuditLog {
+  id              String    @id @default(uuid())
+  institutionId   String?
+  performedBy     String?   // user_id who performed the action
+  action          String    // e.g., "CREATE", "UPDATE", "DELETE", "LOGIN"
+  entityType      String?   // e.g., "ScheduleSession", "Instructor", "TenantSettings"
+  entityId        String?   // affected record ID
+  changes         Json?     // before/after state changes
+  timestamp       DateTime  @default(now())
+  ipAddress       String?   // optional
+  userAgent       String?   // optional
+
+  @@ index([institutionId, timestamp])
+}
+
+// ---------------------------------------------------------------------------
+// Feature / Add-on Configuration
+// ---------------------------------------------------------------------------
+model FeatureFlag {
+  id              String    @id @default(uuid())
+  institutionId   String    @unique
+  institution     Institution @relation(fields: [institutionId], references: [id], onDelete: CASCADE)
+
+  // Feature flags
+  multiBranch         Boolean   @default(false)
+  instructorPreferences Boolean   @default(false)
+  studentAvailability   Boolean   @default(false)
+  advancedOptimization  Boolean   @default(false)
+  analyticsDashboard    Boolean   @default(false)
+  partialRescheduling   Boolean   @default(false)
+  advancedExport        Boolean   @default(false)
+
+  // Quota tracking
+  sessionsThisMonth     Int     @default(0)
+  instructorsActive     Int     @default(0)
+  roomsActive           Int     @default(0)
+
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@ unique([institutionId])
+}
+
+// ---------------------------------------------------------------------------
+// Indexes and Authentication
+// ---------------------------------------------------------------------------
+
+// Global indexes for performance
+// @@ on Institution { name, slug }
+// @@ on LearningGroup { institutionId, code }
+// @@ on Subject { institutionId, name }
+// @@ on Instructor { institutionId, email }
+// @@ on Location { institutionId, code }
+// @@ on ScheduleSession { institutionId, startDate, endDate }
+// @@ on TenantSettings { institutionId }
+// @@ on FeatureFlag { institutionId }
+// @@ on AuditLog { institutionId, timestamp }
+
+// Authentication helper
+// The User model links to TenantUser which links to Institution
+// Tenant context is derived from the authenticated User's TenantUser relationship
