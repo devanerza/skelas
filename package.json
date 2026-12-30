@@ -7,7 +7,7 @@
     "build": "tsc",
     "start": "node server.js",
     "dev": "npm run build && node server.js",
-    "test": "python3 -m pytest optimization/tests -q && node --test tests/api.test.js",
+    "test": "npm run build && python3 -m pytest optimization/tests -q && node --test tests/api.test.js",
     "postinstall": "prisma skills sync || exit 0"
   },
   "keywords": [],
