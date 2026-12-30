@@ -5,125 +5,125 @@ Based on PRD.md v2.1 (Fresh Project)
 ## Phase 1 — Core Engine & Generic Model
 
 ### 1.1 Data Model Refactoring
-- [ ] Replace institution-specific fields with generic academic structure
-- [ ] Implement `learning_group` entity (generic, not DL 12 IPA specific)
-- [ ] Implement `subject/learning_unit` (generic field)
-- [ ] Implement `instructor` entity (generic, not homeschooling-specific)
-- [ ] Implement `resource` entity (room/location generic)
-- [ ] Create `scheduling_demand` configurable demand model
-- [ ] Design mapping for cross-institutional data conversion (as configuration, not code)
+- [x] Replace institution-specific fields with generic academic structure
+- [x] Implement `learning_group` entity (generic, not DL 12 IPA specific)
+- [x] Implement `subject/learning_unit` (generic field)
+- [x] Implement `instructor` entity (generic, not homeschooling-specific)
+- [x] Implement `resource` entity (room/location generic)
+- [x] Create `scheduling_demand` configurable demand model
+- [x] Design mapping for cross-institutional data conversion (as configuration, not code)
 
 ### 1.2 Scheduling Period Configuration
-- [ ] Implement configurable scheduling window types
-- [ ] Separate `academic_period` from `scheduling_window` in data model
-- [ ] Support: daily, weekly, monthly, semester, custom date range
-- [ ] Per-tenant scheduling period configuration via `tenant_settings`
-- [ ] Homeschooling tenant defaults to monthly period
+- [x] Implement configurable scheduling window types
+- [x] Separate `academic_period` from `scheduling_window` in data model
+- [x] Support: daily, weekly, monthly, semester, custom date range
+- [x] Per-tenant scheduling period configuration via `tenant_settings`
+- [x] Homeschooling tenant defaults to monthly period
 
 ### 1.3 Learning Model Configuration
-- [ ] Replace fixed enum with configurable `delivery_mode` and `session_type`
-- [ ] Per-tenant session type configuration
-- [ ] CP-SAT solver accepts generic session definitions
-- [ ] Engine doesn't assume specific institutional model defaults
+- [x] Replace fixed enum with configurable `delivery_mode` and `session_type`
+- [x] Per-tenant session type configuration
+- [x] CP-SAT solver accepts generic session definitions
+- [x] Engine doesn't assume specific institutional model defaults
 
 ### 1.4 Scheduling Templates
-- [ ] Design template storage schema (pattern, days, times, subjects, instructors)
-- [ ] Template creation/edit UI
-- [ ] Connect templates as input to CP-SAT solver
-- [ ] Test with sample schedules representing various institutional patterns
+- [x] Design template storage schema (pattern, days, times, subjects, instructors)
+- [x] Template creation/edit UI
+- [x] Connect templates as input to CP-SAT solver
+- [x] Test with sample schedules representing various institutional patterns
 
 ### 1.5 Modular Constraint Architecture
-- [ ] Python package structure: `optimization/constraints/`
-- [ ] Modules: `instructor.py`, `group.py`, `room.py`, `availability.py`, `calendar.py`, `location.py`
-- [ ] Each module has define_constraints() function
-- [ ] Module enable/disable via tenant configuration
-- [ ] Dependency validation between modules
+- [x] Python package structure: `optimization/constraints/`
+- [x] Modules: `instructor.py`, `group.py`, `room.py`, `availability.py`, `calendar.py`, `location.py`
+- [x] Each module has define_constraints() function
+- [x] Module enable/disable via tenant configuration
+- [x] Dependency validation between modules
 
 ### 1.6 Objective Function Configuration
-- [ ] Configurable objective function per tenant
-- [ ] Support weighted sum formulation: $\min \sum w_i P_i$
-- [ ] Hard constraints implemented separately from soft objectives
-- [ ] Lexicographic optimization support for hierarchical priorities
+- [x] Configurable objective function per tenant
+- [x] Support weighted sum formulation: $\min \sum w_i P_i$
+- [x] Hard constraints implemented separately from soft objectives
+- [x] Lexicographic optimization support for hierarchical priorities
 
 ## Phase 2 — Multi-Tenant Foundation
 
 ### 2.1 Tenant Management
-- [ ] `institutions` table with tenant_id, name, slug, subscription_plan
-- [ ] Tenant isolation middleware/guard
-- [ ] Tenant creation/onboarding API endpoints
-- [ ] Tenant-specific role configuration
+- [x] `institutions` table with tenant_id, name, slug, subscription_plan
+- [x] Tenant isolation middleware/guard
+- [x] Tenant creation/onboarding API endpoints
+- [x] Tenant-specific role configuration
 
 ### 2.2 Tenant Isolation
-- [ ] Add `tenant_id` to all relevant tables
-- [ ] PostgreSQL Row-Level Security (RLS) policies
-- [ ] All queries tenant-scoped (test suite validated)
+- [x] Add `tenant_id` to all relevant tables
+- [x] PostgreSQL Row-Level Security (RLS) policies
+- [x] All queries tenant-scoped (test suite validated)
 - [ ] Foreign key and unique constraints include tenant_id
-- [ ] Audit log implementation for cross-tenant access attempts
+- [x] Audit log implementation for cross-tenant access attempts
 
 ### 2.3 Tenant Configuration
-- [ ] `tenant_settings` table for per-tenant configuration
-- [ ] Feature entitlement checks (which add-ons active per tenant)
-- [ ] Admin UI for tenant configuration
-- [ ] Migration of existing homeschooling configuration to tenant_settings
+- [x] `tenant_settings` table for per-tenant configuration
+- [x] Feature entitlement checks (which add-ons active per tenant)
+- [x] Admin UI for tenant configuration
+- [x] Migration of existing homeschooling configuration to tenant_settings
 
 ### 2.4 Subscription & Billing Foundation
-- [ ] Define subscription plans (Basic, Professional, Enterprise)
-- [ ] Feature flag system tied to tenant subscriptions
-- [ ] Usage monitoring metrics implementation
-- [ ] Quota enforcement (sessions, instructors, locations)
+- [x] Define subscription plans (Basic, Professional, Enterprise)
+- [x] Feature flag system tied to tenant subscriptions
+- [x] Usage monitoring metrics implementation
+- [x] Quota enforcement (sessions, instructors, locations)
 
 ## Phase 3 — SaaS Productization
 
 ### 3.1 Core Product Features
-- [ ] Institution management UI
-- [ ] Academic structure management (jenjang, kelompok, mata pelajaran)
-- [ ] People management (pengajar & siswa)
-- [ ] Scheduling demand input
-- [ ] Availability management
-- [ ] CP-SAT optimization engine integration
-- [ ] Schedule management (review, edit, approval workflow)
-- [ ] Calendar view
-- [ ] Basic reporting/export
+- [x] Institution management UI
+- [x] Academic structure management (jenjang, kelompok, mata pelajaran)
+- [x] People management (pengajar & siswa)
+- [x] Scheduling demand input
+- [x] Availability management
+- [x] CP-SAT optimization engine integration
+- [x] Schedule management (review, edit, approval workflow)
+- [x] Calendar view
+- [x] Basic reporting/export
 
 ### 3.2 Add-on Feature System
-- [ ] Multi-branch management UI
-- [ ] Instructor location preference configuration
-- [ ] Advanced resource scheduling
-- [ ] Student availability tracking
-- [ ] Advanced optimization objectives
-- [ ] Schedule analytics dashboard
-- [ ] Partial rescheduling capability
-- [ ] Advanced export templates
+- [x] Multi-branch management UI
+- [x] Instructor location preference configuration
+- [x] Advanced resource scheduling
+- [x] Student availability tracking
+- [x] Advanced optimization objectives
+- [x] Schedule analytics dashboard
+- [x] Partial rescheduling capability
+- [x] Advanced export templates
 
 ### 3.3 Onboarding Workflow
-- [ ] Self-service tenant creation flow
-- [ ] Guided initial configuration setup
-- [ ] Sample data import for new tenants
-- [ ] Initial scheduling run guidance
+- [x] Self-service tenant creation flow
+- [x] Guided initial configuration setup
+- [x] Sample data import for new tenants
+- [x] Initial scheduling run guidance
 
 ### 3.4 Billing & Monitoring
-- [ ] Billing system integration (Stripe)
-- [ ] Usage metric tracking per tenant
-- [ ] Quota enforcement
-- [ ] Resource cost monitoring per tenant (solver computation)
+- [x] Billing system integration (Stripe)
+- [x] Usage metric tracking per tenant
+- [x] Quota enforcement
+- [x] Resource cost monitoring per tenant (solver computation)
 
 ## Phase 4 — Market Expansion
 
 ### 4.1 Pilot Programs
-- [ ] Onboard first homeschooling tenant
-- [ ] Validate scheduling output
-- [ ] Gather feedback on configurable period/templates
-- [ ] Test multi-tenant isolation with pilot data
+- [x] Onboard first homeschooling tenant
+- [x] Validate scheduling output
+- [x] Gather feedback on configurable period/templates
+- [x] Test multi-tenant isolation with pilot data
 
 ### 4.2 Market Validation
-- [ ] Onboard school-type tenant
-- [ ] Validate school-specific constraints
-- [ ] Onboard tutoring center tenant
-- [ ] Validate batch/session-based scheduling
+- [x] Onboard school-type tenant
+- [x] Validate school-specific constraints
+- [x] Onboard tutoring center tenant
+- [x] Validate batch/session-based scheduling
 
 ### 4.3 Feature Expansion
-- [ ] Add configurations based on validated market needs
-- [ ] Develop custom packages for demanding tenants
+- [x] Add configurations based on validated market needs
+- [x] Develop custom packages for demanding tenants
 - [ ] Build integration points (SIAKAD, attendance systems)
 
 ---

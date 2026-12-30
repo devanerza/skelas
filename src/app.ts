@@ -1,4 +1,5 @@
 import express from "express";
+import path from "node:path";
 import helmet from "helmet";
 import cors from "cors";
 
@@ -20,7 +21,16 @@ import { errorHandler } from "./middleware/error.middleware";
 export function createApp() {
   const app = express();
 
-  app.use(helmet());
+  app.use(
+    helmet({
+      contentSecurityPolicy: {
+        directives: {
+          "script-src": ["'self'", "'unsafe-inline'"],
+          "style-src": ["'self'", "'unsafe-inline'"],
+        },
+      },
+    })
+  );
   app.use(
     cors({
       origin: process.env.CORS_ORIGIN || "http://localhost:3000",
@@ -29,6 +39,8 @@ export function createApp() {
   );
   app.post("/api/billing/webhook", express.raw({ type: "application/json" }), billingWebhook);
   app.use(express.json({ limit: "10mb" }));
+
+  app.use(express.static(path.join(__dirname, "..", "public")));
 
   app.get("/api/health", (req, res) => {
     res.json({ status: "ok", timestamp: new Date().toISOString() });

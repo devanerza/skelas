@@ -1,0 +1,529 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Skelas — Academic Scheduling</title>
+  <style>
+    :root { --bg:#f5f7fb; --card:#fff; --line:#dde3ee; --accent:#2457d6; --muted:#5b6780; --ok:#17663a; --err:#a4262c; }
+    * { box-sizing: border-box; }
+    body { margin:0; font:15px/1.45 system-ui, -apple-system, Segoe UI, sans-serif; background:var(--bg); color:#1b2333; }
+    header { background:#101b35; color:#fff; padding:14px 20px; display:flex; align-items:center; justify-content:space-between; }
+    header h1 { margin:0; font-size:18px; font-weight:600; }
+    main { max-width:1180px; margin:20px auto; padding:0 16px; }
+    .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; margin-bottom:16px; }
+    .row { display:flex; gap:12px; flex-wrap:wrap; align-items:flex-end; }
+    .field { display:flex; flex-direction:column; gap:4px; min-width:150px; }
+    label { font-size:12px; color:var(--muted); }
+    input, select, button, textarea { font:inherit; padding:8px 10px; border:1px solid var(--line); border-radius:6px; background:#fff; }
+    button { background:var(--accent); color:#fff; border-color:var(--accent); cursor:pointer; }
+    button.secondary { background:#fff; color:var(--accent); }
+    button:disabled { opacity:.5; cursor:not-allowed; }
+    nav { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:16px; }
+    nav button.active { background:#101b35; border-color:#101b35; }
+    table { width:100%; border-collapse:collapse; font-size:13px; }
+    th, td { text-align:left; padding:7px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+    th { color:var(--muted); font-weight:600; }
+    .muted { color:var(--muted); }
+    .pill { display:inline-block; padding:2px 8px; border-radius:999px; background:#e8eefc; color:var(--accent); font-size:12px; }
+    .msg { margin-top:10px; font-size:13px; white-space:pre-wrap; }
+    .ok { color:var(--ok); } .err { color:var(--err); }
+    .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:12px; }
+    .hidden { display:none; }
+    h2 { font-size:16px; margin:0 0 10px; } h3 { font-size:14px; margin:14px 0 6px; }
+  </style>
+</head>
+<body>
+<header>
+  <h1>Skelas Academic Scheduling</h1>
+  <div id="who" class="muted"></div>
+</header>
+<main>
+  <section id="authCard" class="card">
+    <h2>Sign in or create a tenant</h2>
+    <div class="row">
+      <div class="field"><label>Email</label><input id="authEmail" type="email" value="admin@demo.local" /></div>
+      <div class="field"><label>Password</label><input id="authPassword" type="password" value="Password1" /></div>
+      <div class="field"><label>Institution name (register)</label><input id="authInstitution" placeholder="Demo Academy" /></div>
+      <div class="field"><label>Period</label>
+        <select id="authPeriod">
+          <option value="monthly">monthly</option><option value="daily">daily</option>
+          <option value="weekly">weekly</option><option value="semester">semester</option><option value="custom">custom</option>
+        </select>
+      </div>
+      <button onclick="login()">Login</button>
+      <button class="secondary" onclick="register()">Register tenant</button>
+    </div>
+    <div id="authMsg" class="msg err"></div>
+  </section>
+
+  <div id="app" class="hidden">
+    <nav id="tabs"></nav>
+    <div id="view"></div>
+  </div>
+</main>
+
+<script>
+const state = { token: localStorage.getItem('skelas_token') || '', tenant: JSON.parse(localStorage.getItem('skelas_tenant') || 'null'), cache: {} };
+const $ = (id) => document.getElementById(id);
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+async function api(path, options = {}) {
+  const res = await fetch(path, {
+    method: options.method || 'GET',
+    headers: { 'content-type': 'application/json', ...(state.token ? { authorization: 'Bearer ' + state.token } : {}) },
+    body: options.body ? JSON.stringify(options.body) : undefined,
+  });
+  const text = await res.text();
+  let data; try { data = JSON.parse(text); } catch { data = text; }
+  if (!res.ok) throw new Error((data && (data.error || data.message)) || text || ('HTTP ' + res.status));
+  return data;
+}
+function notify(el, text, ok = false) { const n = $(el); if (!n) return alert(text); n.className = 'msg ' + (ok ? 'ok' : 'err'); n.textContent = text; }
+
+async function login() {
+  try {
+    const data = await api('/api/auth/login', { method: 'POST', body: { email: $('authEmail').value, password: $('authPassword').value } });
+    setSession(data);
+  } catch (e) { notify('authMsg', e.message); }
+}
+async function register() {
+  try {
+    const data = await api('/api/auth/register', { method: 'POST', body: {
+      email: $('authEmail').value, password: $('authPassword').value,
+      institutionName: $('authInstitution').value || 'Demo Academy',
+      schedulingPeriod: $('authPeriod').value,
+    }});
+    setSession(data);
+  } catch (e) { notify('authMsg', e.message); }
+}
+function setSession(data) {
+  state.token = data.token; state.tenant = data.tenant;
+  localStorage.setItem('skelas_token', state.token);
+  localStorage.setItem('skelas_tenant', JSON.stringify(state.tenant));
+  boot();
+}
+function logout() {
+  state.token = ''; state.tenant = null; localStorage.clear();
+  $('app').classList.add('hidden'); $('authCard').classList.remove('hidden'); $('who').textContent = '';
+}
+
+const TABS = [
+  ['dashboard','Dashboard'], ['academic','Academic'], ['planning','Planning'],
+  ['availability','Availability'], ['run','Run Optimization'], ['schedules','Schedules'],
+  ['addons','Add-ons'], ['billing','Billing & Usage'],
+];
+let currentTab = 'dashboard';
+
+function boot() {
+  if (!state.token) { $('authCard').classList.remove('hidden'); $('app').classList.add('hidden'); return; }
+  $('authCard').classList.add('hidden'); $('app').classList.remove('hidden');
+  $('who').innerHTML = `${esc(state.tenant?.institutionName || '')} · ${esc(state.tenant?.subscriptionPlan || '')} <button class="secondary" onclick="logout()">Logout</button>`;
+  $('tabs').innerHTML = TABS.map(([k,l]) => `<button class="${k===currentTab?'active':'secondary'}" onclick="go('${k}')">${l}</button>`).join('');
+  render();
+}
+function go(tab) { currentTab = tab; boot(); }
+
+async function render() {
+  const v = $('view');
+  v.innerHTML = '<div class="card muted">Loading…</div>';
+  try {
+    if (currentTab === 'dashboard') await renderDashboard(v);
+    else if (currentTab === 'academic') await renderAcademic(v);
+    else if (currentTab === 'planning') await renderPlanning(v);
+    else if (currentTab === 'availability') await renderAvailability(v);
+    else if (currentTab === 'run') await renderRun(v);
+    else if (currentTab === 'schedules') await renderSchedules(v);
+    else if (currentTab === 'addons') await renderAddons(v);
+    else if (currentTab === 'billing') await renderBilling(v);
+  } catch (e) { v.innerHTML = `<div class="card err">${esc(e.message)}</div>`; }
+}
+
+async function renderDashboard(v) {
+  const [status, tenant] = await Promise.all([api('/api/onboarding/status'), api('/api/tenants/')]);
+  state.cache.tenant = tenant;
+  v.innerHTML = `
+    <div class="card">
+      <h2>Onboarding</h2>
+      <table><thead><tr><th>Step</th><th>Status</th></tr></thead><tbody>
+        ${status.steps.map(s => `<tr><td>${esc(s.label)}</td><td>${s.done ? '<span class="pill">done</span>' : '<span class="muted">pending</span>'}</td></tr>`).join('')}
+      </tbody></table>
+      <div class="row" style="margin-top:12px">
+        <div class="field"><label>Sample preset</label>
+          <select id="preset"><option>generic</option><option>homeschooling</option><option>school</option><option>tutoring</option></select>
+        </div>
+        <button onclick="importSample()">Import sample data</button>
+        <span id="dashMsg" class="msg"></span>
+      </div>
+    </div>
+    <div class="card">
+      <h2>Tenant configuration</h2>
+      <div class="row">
+        <div class="field"><label>Institution name</label><input id="instName" value="${esc(tenant.institution?.name || '')}" /></div>
+        <div class="field"><label>Scheduling period</label>
+          <select id="settingPeriod">${['daily','weekly','monthly','semester','custom'].map(p => `<option ${tenant.tenantSettings?.schedulingPeriod===p?'selected':''}>${p}</option>`).join('')}</select>
+        </div>
+        <div class="field"><label>Optimizer mode</label>
+          <select id="settingMode"><option value="WEIGHTED" ${tenant.tenantSettings?.optimizerMode==='WEIGHTED'?'selected':''}>WEIGHTED</option><option value="LEXICOGRAPHIC" ${tenant.tenantSettings?.optimizerMode==='LEXICOGRAPHIC'?'selected':''}>LEXICOGRAPHIC</option></select>
+        </div>
+        <div class="field"><label>Default delivery mode</label><input id="settingDelivery" value="${esc(tenant.tenantSettings?.defaultDeliveryMode || 'onsite')}" /></div>
+        <div class="field"><label>Default session type</label><input id="settingSessionType" value="${esc(tenant.tenantSettings?.defaultSessionType || 'reguler')}" /></div>
+        <button onclick="saveSettings()">Save settings</button>
+      </div>
+      <div id="settingsMsg" class="msg"></div>
+      <h3>Feature flags (plan gated)</h3>
+      <div class="row">
+        ${Object.entries(tenant.featureFlags || {}).filter(([k]) => typeof tenant.featureFlags[k] === 'boolean').map(([k]) => `
+          <label style="display:flex;gap:6px;align-items:center"><input type="checkbox" data-flag="${k}" ${tenant.featureFlags[k]?'checked':''} ${tenant.effectiveFeatures?.[k]?'':''}/> ${k}</label>
+        `).join('')}
+        <button class="secondary" onclick="saveFlags()">Save flags</button>
+      </div>
+      <div id="flagsMsg" class="msg"></div>
+    </div>`;
+}
+async function importSample() {
+  try { await api('/api/onboarding/sample-data', { method: 'POST', body: { preset: $('preset').value } }); notify('dashMsg', 'Sample data imported', true); render(); }
+  catch (e) { notify('dashMsg', e.message); }
+}
+async function saveSettings() {
+  try {
+    await api('/api/institutions/', { method: 'PUT', body: { name: $('instName').value } });
+    await api('/api/tenants/settings', { method: 'PUT', body: {
+      schedulingPeriod: $('settingPeriod').value, optimizerMode: $('settingMode').value,
+      defaultDeliveryMode: $('settingDelivery').value, defaultSessionType: $('settingSessionType').value,
+    }});
+    notify('settingsMsg', 'Settings saved', true);
+  } catch (e) { notify('settingsMsg', e.message); }
+}
+async function saveFlags() {
+  try {
+    const body = {};
+    document.querySelectorAll('[data-flag]').forEach(cb => { body[cb.dataset.flag] = cb.checked; });
+    await api('/api/tenants/feature-flags', { method: 'PUT', body });
+    notify('flagsMsg', 'Flags saved', true); render();
+  } catch (e) { notify('flagsMsg', e.message); }
+}
+
+async function renderAcademic(v) {
+  const [groups, subjects, instructors, locations, students] = await Promise.all([
+    api('/api/academic/groups'), api('/api/academic/subjects'), api('/api/academic/instructors'),
+    api('/api/academic/locations'), api('/api/academic/students'),
+  ]);
+  v.innerHTML = `
+    <div class="card"><h2>Groups</h2>
+      <div class="row">
+        <div class="field"><label>Name</label><input id="gName" /></div>
+        <div class="field"><label>Level</label><input id="gLevel" /></div>
+        <div class="field"><label>Capacity</label><input id="gCap" type="number" /></div>
+        <button onclick="addAcademic('groups',{name:gName.value,level:gLevel.value||null,capacity:Number(gCap.value)||null})">Add group</button>
+      </div>
+      <table><thead><tr><th>Name</th><th>Level</th><th>Capacity</th></tr></thead><tbody>${groups.map(g => `<tr><td>${esc(g.name)}</td><td>${esc(g.level)}</td><td>${esc(g.capacity)}</td></tr>`).join('')}</tbody></table>
+    </div>
+    <div class="card"><h2>Subjects</h2>
+      <div class="row"><div class="field"><label>Name</label><input id="sName" /></div><div class="field"><label>Code</label><input id="sCode" /></div>
+      <button onclick="addAcademic('subjects',{name:sName.value,code:sCode.value||null})">Add subject</button></div>
+      <table><thead><tr><th>Name</th><th>Code</th></tr></thead><tbody>${subjects.map(s => `<tr><td>${esc(s.name)}</td><td>${esc(s.code)}</td></tr>`).join('')}</tbody></table>
+    </div>
+    <div class="card"><h2>Instructors</h2>
+      <div class="row"><div class="field"><label>Name</label><input id="iName" /></div><div class="field"><label>Email</label><input id="iEmail" type="email" /></div>
+      <button onclick="addAcademic('instructors',{name:iName.value,email:iEmail.value||null})">Add instructor</button></div>
+      <table><thead><tr><th>Name</th><th>Email</th></tr></thead><tbody>${instructors.map(i => `<tr><td>${esc(i.name)}</td><td>${esc(i.email)}</td></tr>`).join('')}</tbody></table>
+    </div>
+    <div class="card"><h2>Locations / rooms</h2>
+      <div class="row"><div class="field"><label>Name</label><input id="lName" /></div><div class="field"><label>Type</label><input id="lType" value="room" /></div><div class="field"><label>Capacity</label><input id="lCap" type="number" /></div>
+      <button onclick="addAcademic('locations',{name:lName.value,type:lType.value||'room',capacity:Number(lCap.value)||null})">Add location</button></div>
+      <table><thead><tr><th>Name</th><th>Type</th><th>Capacity</th></tr></thead><tbody>${locations.map(l => `<tr><td>${esc(l.name)}</td><td>${esc(l.type)}</td><td>${esc(l.capacity)}</td></tr>`).join('')}</tbody></table>
+    </div>
+    <div class="card"><h2>Students</h2>
+      <div class="row"><div class="field"><label>First name</label><input id="stFirst" /></div><div class="field"><label>Last name</label><input id="stLast" /></div><div class="field"><label>Group</label><select id="stGroup"><option value="">—</option>${groups.map(g=>`<option value="${g.id}">${esc(g.name)}</option>`).join('')}</select></div>
+      <button onclick="addAcademic('students',{firstName:stFirst.value,lastName:stLast.value||null,learningGroupId:stGroup.value||null})">Add student</button></div>
+      <table><thead><tr><th>Name</th><th>Email</th></tr></thead><tbody>${students.map(s => `<tr><td>${esc(s.firstName)} ${esc(s.lastName||'')}</td><td>${esc(s.email)}</td></tr>`).join('')}</tbody></table>
+    </div>
+    <div id="acadMsg" class="msg"></div>`;
+}
+async function addAcademic(path, body) {
+  try { await api('/api/academic/' + path, { method: 'POST', body }); render(); }
+  catch (e) { notify('acadMsg', e.message); }
+}
+
+async function renderPlanning(v) {
+  const [demands, templates, groups, subjects, instructors] = await Promise.all([
+    api('/api/planning/demands'), api('/api/planning/templates'),
+    api('/api/academic/groups'), api('/api/academic/subjects'), api('/api/academic/instructors'),
+  ]);
+  v.innerHTML = `
+    <div class="card"><h2>Scheduling demands</h2>
+      <div class="row">
+        <div class="field"><label>Group</label><select id="dGroup">${groups.map(g=>`<option value="${g.id}">${esc(g.name)}</option>`).join('')}</select></div>
+        <div class="field"><label>Subject</label><select id="dSubject">${subjects.map(s=>`<option value="${s.id}">${esc(s.name)}</option>`).join('')}</select></div>
+        <div class="field"><label>Instructor</label><select id="dInstructor"><option value="">auto</option>${instructors.map(i=>`<option value="${i.id}">${esc(i.name)}</option>`).join('')}</select></div>
+        <div class="field"><label>Sessions</label><input id="dCount" type="number" value="1" min="1" /></div>
+        <div class="field"><label>Duration (min)</label><input id="dDuration" type="number" value="60" min="15" /></div>
+        <div class="field"><label>Delivery mode</label><input id="dMode" value="onsite" /></div>
+        <div class="field"><label>Session type</label><input id="dType" value="reguler" /></div>
+        <div class="field"><label>Priority</label><input id="dPriority" type="number" value="1" min="1" max="10" /></div>
+        <button onclick="addDemand()">Add demand</button>
+      </div>
+      <div id="planMsg" class="msg"></div>
+      <table style="margin-top:10px"><thead><tr><th>Group</th><th>Subject</th><th>Instructor</th><th>Sessions</th><th>Duration</th><th>Mode</th></tr></thead><tbody>
+        ${demands.map(d => `<tr><td>${esc(d.learningGroup?.name)}</td><td>${esc(d.subject?.name)}</td><td>${esc(d.instructor?.name || 'auto')}</td><td>${d.sessionsPerPeriod}</td><td>${d.durationMinutes}</td><td>${esc(d.deliveryMode)}</td></tr>`).join('')}
+      </tbody></table>
+    </div>
+    <div class="card"><h2>Scheduling templates</h2>
+      <div class="row">
+        <div class="field"><label>Template name</label><input id="tName" /></div>
+        <div class="field" style="flex:1"><label>Pattern JSON</label><input id="tPattern" value='{"days":[1,2,3,4,5],"entries":[]}' /></div>
+        <button onclick="addTemplate()">Save template</button>
+      </div>
+      <div id="tplMsg" class="msg"></div>
+      <table style="margin-top:10px"><thead><tr><th>Name</th><th>Pattern</th></tr></thead><tbody>${templates.map(t => `<tr><td>${esc(t.name)}</td><td><code>${esc(JSON.stringify(t.pattern))}</code></td></tr>`).join('')}</tbody></table>
+    </div>`;
+}
+async function addDemand() {
+  try {
+    await api('/api/planning/demands', { method: 'POST', body: {
+      learningGroupId: $('dGroup').value, subjectId: $('dSubject').value,
+      instructorId: $('dInstructor').value || null,
+      sessionsPerPeriod: Number($('dCount').value), durationMinutes: Number($('dDuration').value),
+      deliveryMode: $('dMode').value || null, sessionType: $('dType').value || null,
+      priority: Number($('dPriority').value),
+    }});
+    render();
+  } catch (e) { notify('planMsg', e.message); }
+}
+async function addTemplate() {
+  try {
+    await api('/api/planning/templates', { method: 'POST', body: { name: $('tName').value, pattern: JSON.parse($('tPattern').value) } });
+    render();
+  } catch (e) { notify('tplMsg', e.message); }
+}
+
+async function renderAvailability(v) {
+  const instructors = await api('/api/availability/instructors');
+  v.innerHTML = `
+    <div class="card"><h2>Instructor availability</h2>
+      <div class="row">
+        <div class="field"><label>Instructor</label><select id="aInstructor">${instructors.map(i=>`<option value="${i.id}">${esc(i.name)}</option>`).join('')}</select></div>
+        <div class="field"><label>Day (0=Sun..6=Sat)</label><select id="aDay">${[0,1,2,3,4,5,6].map(d=>`<option value="${d}" ${d===1?'selected':''}>${d}</option>`).join('')}</select></div>
+        <div class="field"><label>Start</label><input id="aStart" value="08:00" /></div>
+        <div class="field"><label>End</label><input id="aEnd" value="15:00" /></div>
+        <button onclick="addAvail()">Add slot</button>
+      </div>
+      <div id="availMsg" class="msg"></div>
+      ${instructors.map(i => `<h3>${esc(i.name)}</h3><table><thead><tr><th>Day</th><th>Start</th><th>End</th><th>Available</th></tr></thead><tbody>${
+        i.availabilitySlots.map(s => `<tr><td>${s.dayOfWeek ?? ''}</td><td>${s.startTime}</td><td>${s.endTime}</td><td>${s.isAvailable}</td></tr>`).join('')
+      }</tbody></table>`).join('')}
+    </div>`;
+}
+async function addAvail() {
+  try {
+    await api('/api/availability/instructors', { method: 'POST', body: {
+      instructorId: $('aInstructor').value, dayOfWeek: Number($('aDay').value),
+      startTime: $('aStart').value, endTime: $('aEnd').value,
+    }});
+    render();
+  } catch (e) { notify('availMsg', e.message); }
+}
+
+async function renderRun(v) {
+  v.innerHTML = `
+    <div class="card"><h2>Run CP-SAT optimization</h2>
+      <div class="row">
+        <div class="field"><label>Start date</label><input id="rStart" type="date" value="2027-01-04" /></div>
+        <div class="field"><label>End date</label><input id="rEnd" type="date" value="2027-01-10" /></div>
+        <div class="field"><label>Days (0=Sun..6=Sat, comma)</label><input id="rDays" value="1,2,3,4,5" /></div>
+        <div class="field"><label>Start time</label><input id="rStartTime" value="08:00" /></div>
+        <div class="field"><label>End time</label><input id="rEndTime" value="15:00" /></div>
+        <div class="field"><label>Slot minutes</label><input id="rSlot" type="number" value="30" /></div>
+        <div class="field"><label>Optimizer mode</label><select id="rMode"><option value="WEIGHTED">WEIGHTED</option><option value="LEXICOGRAPHIC">LEXICOGRAPHIC</option></select></div>
+        <div class="field"><label>Schedule name</label><input id="rName" value="Generated Schedule" /></div>
+        <label style="display:flex;gap:6px;align-items:center"><input id="rSave" type="checkbox" checked /> Save schedule</label>
+        <button onclick="runSolver()">Run</button>
+      </div>
+      <div id="runMsg" class="msg"></div>
+      <pre id="runOut" style="overflow:auto;background:#f8faff;border:1px solid var(--line);border-radius:6px;padding:10px;max-height:420px"></pre>
+    </div>`;
+}
+async function runSolver() {
+  notify('runMsg', 'Running solver…');
+  try {
+    const result = await api('/api/scheduling/run', { method: 'POST', body: {
+      window: {
+        startDate: $('rStart').value, endDate: $('rEnd').value,
+        daysOfWeek: $('rDays').value.split(',').map(Number).filter(n => !Number.isNaN(n)),
+        startTime: $('rStartTime').value, endTime: $('rEndTime').value,
+        slotMinutes: Number($('rSlot').value),
+      },
+      optimizerMode: $('rMode').value, saveSchedule: $('rSave').checked, scheduleName: $('rName').value,
+    }});
+    notify('runMsg', `Status: ${result.result.status} · ${result.result.assignments.length} assignments`, true);
+    $('runOut').textContent = JSON.stringify(result.result, null, 2);
+  } catch (e) { notify('runMsg', e.message); }
+}
+
+let selectedSchedule = null;
+async function renderSchedules(v) {
+  const schedules = await api('/api/schedules');
+  let detail = null;
+  if (selectedSchedule) {
+    detail = await api('/api/schedules/' + selectedSchedule);
+  }
+  v.innerHTML = `
+    <div class="card"><h2>Schedules</h2>
+      <table><thead><tr><th>Name</th><th>Status</th><th>Sessions</th><th>Created</th><th></th></tr></thead><tbody>
+        ${schedules.map(s => `<tr><td>${esc(s.name)}</td><td><span class="pill">${s.status}</span></td><td>${s._count?.sessions ?? 0}</td><td>${new Date(s.createdAt).toLocaleString()}</td>
+          <td><button class="secondary" onclick="selectSchedule('${s.id}')">Open</button></td></tr>`).join('')}
+      </tbody></table>
+    </div>
+    ${detail ? `<div class="card">
+      <h2>${esc(detail.name)} <span class="pill">${detail.status}</span></h2>
+      <div class="row">
+        <button onclick="setStatus('${detail.id}','REVIEW')">Submit for review</button>
+        <button onclick="setStatus('${detail.id}','APPROVED')">Approve</button>
+        <button class="secondary" onclick="setStatus('${detail.id}','CANCELLED')">Cancel</button>
+        <button class="secondary" onclick="exportSchedule('${detail.id}')">Export CSV</button>
+        <span id="schedMsg" class="msg"></span>
+      </div>
+      <div class="row">
+        <button class="secondary" onclick="exportAdvanced('${detail.id}')">Advanced export</button>
+      </div>
+      <h3>Calendar / sessions</h3>
+      <table><thead><tr><th>Date</th><th>Time</th><th>Subject</th><th>Group</th><th>Instructor</th><th>Location</th><th>Status</th><th></th></tr></thead><tbody>
+        ${detail.sessions.map(s => `<tr>
+          <td>${new Date(s.startDate).toISOString().slice(0,10)}</td><td>${s.startTime}–${s.endTime}</td>
+          <td>${esc(s.subject?.name || s.name)}</td><td>${esc(s.learningGroup?.name)}</td>
+          <td>${esc(s.instructor?.name)}</td><td>${esc(s.location?.name)}</td><td>${s.status}</td>
+          <td>${s.status !== 'APPROVED' ? `<button class="secondary" onclick="approveSession('${detail.id}','${s.id}')">Approve</button>` : ''}</td>
+        </tr>`).join('')}
+      </tbody></table>
+    </div>` : ''}`;
+}
+function selectSchedule(id) { selectedSchedule = id; render(); }
+async function setStatus(id, status) {
+  try { await api('/api/schedules/' + id, { method: 'PUT', body: { status } }); render(); }
+  catch (e) { notify('schedMsg', e.message); }
+}
+async function approveSession(scheduleId, sessionId) {
+  try { await api(`/api/schedules/${scheduleId}/sessions/${sessionId}/approve`, { method: 'POST' }); render(); }
+  catch (e) { notify('schedMsg', e.message); }
+}
+async function downloadCsv(url, filename) {
+  const res = await fetch(url, { headers: { authorization: 'Bearer ' + state.token } });
+  if (!res.ok) throw new Error('Export failed');
+  const blob = await res.blob();
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = filename; a.click();
+  URL.revokeObjectURL(a.href);
+}
+async function exportSchedule(id) {
+  try { await downloadCsv(`/api/schedules/${id}/export?format=csv`, `schedule-${id}.csv`); }
+  catch (e) { notify('schedMsg', e.message); }
+}
+async function exportAdvanced(id) {
+  try { await downloadCsv(`/api/addons/exports/schedules/${id}?template=detailed`, `schedule-${id}-detailed.csv`); }
+  catch (e) { notify('schedMsg', e.message); }
+}
+
+async function renderAddons(v) {
+  const [tenant, instructors, locations, groups] = await Promise.all([
+    api('/api/tenants/'), api('/api/academic/instructors'), api('/api/academic/locations'), api('/api/academic/groups'),
+  ]);
+  const flags = tenant.effectiveFeatures || {};
+  let analyticsHtml = '';
+  if (flags.analyticsDashboard) {
+    const analytics = await api('/api/addons/analytics/overview');
+    analyticsHtml = `<div class="card"><h2>Analytics dashboard</h2>
+      <pre style="overflow:auto">${esc(JSON.stringify(analytics, null, 2))}</pre></div>`;
+  } else {
+    analyticsHtml = `<div class="card"><h2>Analytics dashboard</h2><p class="muted">Requires Professional/Enterprise plan and analyticsDashboard flag.</p></div>`;
+  }
+  const branchHtml = flags.multiBranch ? `
+    <div class="card"><h2>Multi-branch management</h2>
+      <table><thead><tr><th>Location</th><th>Type</th><th>Capacity</th><th>Parent branch</th></tr></thead><tbody>
+        ${locations.map(l => `<tr><td>${esc(l.name)}</td><td>${esc(l.type)}</td><td>${esc(l.capacity)}</td><td>${esc(locations.find(p => p.id === l.branchId)?.name || '—')}</td></tr>`).join('')}
+      </tbody></table>
+      <h3>Assign instructor to branch/location</h3>
+      <div class="row">
+        <div class="field"><label>Instructor</label><select id="ilInstructor">${instructors.map(i=>`<option value="${i.id}">${esc(i.name)}</option>`).join('')}</select></div>
+        <div class="field"><label>Location</label><select id="ilLocation">${locations.map(l=>`<option value="${l.id}">${esc(l.name)}</option>`).join('')}</select></div>
+        <button onclick="addInstructorLocation()">Assign</button>
+      </div>
+      <div id="addonMsg" class="msg"></div>
+    </div>` : '';
+  const prefHtml = flags.instructorPreferences ? `
+    <div class="card"><h2>Instructor location preferences</h2>
+      <div class="row">
+        <div class="field"><label>Instructor</label><select id="prefInstructor">${instructors.map(i=>`<option value="${i.id}">${esc(i.name)}</option>`).join('')}</select></div>
+        <div class="field"><label>Location</label><select id="prefLocation">${locations.map(l=>`<option value="${l.id}">${esc(l.name)}</option>`).join('')}</select></div>
+        <div class="field"><label>Weight (0-10)</label><input id="prefWeight" type="number" value="5" min="0" max="10" /></div>
+        <button onclick="saveInstructorPreference()">Save preference</button>
+      </div>
+      <div id="prefMsg" class="msg"></div>
+    </div>` : '';
+  const studentHtml = flags.studentAvailability ? `
+    <div class="card"><h2>Student availability</h2>
+      <p class="muted">Manage via <code>POST /api/availability/students</code> with studentId, dayOfWeek, startTime, endTime.</p>
+    </div>` : '';
+  v.innerHTML = `
+    <div class="card"><h2>Enabled add-ons</h2>
+      <div class="grid">${Object.entries(flags).map(([k,val]) => `<div><strong>${esc(k)}</strong>: ${val ? '<span class="pill">enabled</span>' : '<span class="muted">disabled</span>'}</div>`).join('')}</div>
+    </div>
+    ${analyticsHtml}
+    ${branchHtml}
+    ${prefHtml}
+    ${studentHtml}`;
+}
+async function addInstructorLocation() {
+  try {
+    const instructorId = $('ilInstructor').value;
+    const current = await api(`/api/addons/instructors/${instructorId}/locations`);
+    const ids = Array.from(new Set([...current.map(l => l.locationId), $('ilLocation').value]));
+    await api(`/api/addons/instructors/${instructorId}/locations`, { method: 'PUT', body: { locationIds: ids } });
+    notify('addonMsg', 'Instructor location assigned', true);
+  } catch (e) { notify('addonMsg', e.message); }
+}
+async function saveInstructorPreference() {
+  try {
+    const instructorId = $('prefInstructor').value;
+    const current = await api(`/api/addons/instructors/${instructorId}/preferences`);
+    const prefs = current.filter(p => p.locationId !== $('prefLocation').value)
+      .map(p => ({ locationId: p.locationId, weight: p.weight }));
+    prefs.push({ locationId: $('prefLocation').value, weight: Number($('prefWeight').value) });
+    await api(`/api/addons/instructors/${instructorId}/preferences`, { method: 'PUT', body: { preferences: prefs } });
+    notify('prefMsg', 'Preference saved', true);
+  } catch (e) { notify('prefMsg', e.message); }
+}
+
+async function renderBilling(v) {
+  const [subscription, usage, plans] = await Promise.all([
+    api('/api/billing/subscription'), api('/api/billing/monitoring/usage'), api('/api/billing/plans'),
+  ]);
+  v.innerHTML = `
+    <div class="card"><h2>Subscription</h2>
+      <p>Plan: <span class="pill">${subscription.subscriptionPlan}</span> ${subscription.stripeConfigured ? '(Stripe configured)' : '(Stripe not configured)'}</p>
+      <div class="grid">${plans.plans.map(p => `<div class="card" style="margin:0">
+        <h3>${esc(p.label)} — $${p.priceMonthlyUsd}/mo</h3>
+        <div class="muted">Instructors: ${p.limits.instructors} · Locations: ${p.limits.locations}<br/>Sessions: ${p.limits.sessions} · Solver runs/mo: ${p.limits.solverRunsPerMonth}</div>
+        ${p.name !== 'BASIC' ? `<button class="secondary" style="margin-top:8px" onclick="checkout('${p.name}')">Upgrade</button>` : ''}
+      </div>`).join('')}</div>
+      <div id="billMsg" class="msg"></div>
+    </div>
+    <div class="card"><h2>Usage & monitoring (${usage.plan})</h2>
+      <table><thead><tr><th>Metric</th><th>Used</th><th>Limit</th></tr></thead><tbody>
+        ${['instructors','locations','sessions','solverRunsPerMonth'].map(k => `<tr><td>${k}</td><td>${esc(usage.usage[k] ?? usage.usage.solverRunsThisMonth)}</td><td>${usage.limits[k]}</td></tr>`).join('')}
+        <tr><td>solverDurationMsThisMonth</td><td>${usage.usage.solverDurationMsThisMonth}</td><td>—</td></tr>
+        <tr><td>estimatedSolverCostUsd</td><td>${usage.usage.estimatedSolverCostUsd}</td><td>—</td></tr>
+      </tbody></table>
+    </div>`;
+}
+async function checkout(plan) {
+  try {
+    const session = await api('/api/billing/checkout-session', { method: 'POST', body: { plan } });
+    if (session.url) window.location = session.url;
+  } catch (e) { notify('billMsg', e.message); }
+}
+
+window.addEventListener('DOMContentLoaded', boot);
+</script>
+</body>
+</html>
