@@ -8,3 +8,8 @@ dist/
 .claude/
 .cursor/
 .devin/
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
