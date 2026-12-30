@@ -4,7 +4,10 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "build": "tsc",
+    "start": "node server.js",
+    "dev": "npm run build && node server.js",
+    "test": "python3 -m pytest optimization/tests -q && node --test tests/api.test.js",
     "postinstall": "prisma skills sync || exit 0"
   },
   "keywords": [],
@@ -28,7 +31,7 @@
     "@types/cors": "^2.8.19",
     "@types/express": "^5.0.6",
     "@types/helmet": "^0.0.48",
-    "@types/morgan": "^1.9.10",
+    "@types/jsonwebtoken": "^9.0.10",
     "@types/node": "^26.6.12",
     "ts-node": "^10.9.2",
     "typescript": "^7.0.2"

@@ -1,154 +1,203 @@
-import { Router, Request, Response, NextFunction } from "express";
-import { prisma } from "../server";
-import { generateToken, verifyToken } from "../utils/jwt.util";
-import { body } from "express-validator";
+import { Router } from "express";
+import bcrypt from "bcryptjs";
+import { z } from "zod";
+import { prisma } from "../db";
+import { generateToken } from "../utils/jwt.util";
+import { authenticate } from "../middleware/auth.middleware";
+import { logAudit } from "../services/audit.service";
+import { HttpError } from "../utils/http-error";
+import { getPlan } from "../config/plans";
 
 const router = Router();
 
-// POST /api/auth/login - Login and get tenant context
-router.post(
-  "/login",
-  [
-    body("email").isEmail().withMessage("Valid email required"),
-    body("password").notEmpty().withMessage("Password required"),
-  ],
-  async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const { email, password } = req.body;
+const passwordSchema = z
+  .string()
+  .min(8, "Password must be at least 8 characters")
+  .regex(/[A-Za-z]/, "Password must include a letter")
+  .regex(/[0-9]/, "Password must include a number");
 
-      // Find user by email
-      const user = await prisma.user.findUnique({
-        where: { email },
-        include: {
-          tenantUsers: {
-            include: {
-              institution: true,
-            },
-          },
-        },
-      });
+const registerSchema = z.object({
+  email: z.string().email(),
+  password: passwordSchema,
+  name: z.string().min(1).optional(),
+  institutionName: z.string().min(1),
+  slug: z
+    .string()
+    .regex(/^[a-z0-9-]+$/)
+    .optional(),
+  subscriptionPlan: z
+    .enum(["BASIC", "PROFESSIONAL", "ENTERPRISE"])
+    .optional(),
+  schedulingPeriod: z
+    .enum(["daily", "weekly", "monthly", "semester", "custom"])
+    .optional(),
+});
 
-      if (!user) {
-        return res.status(401).json({ error: "Invalid credentials" });
-      }
+router.post("/register", async (req, res) => {
+  const input = registerSchema.parse(req.body);
 
-      // Verify password (simple check for now - in production use bcrypt)
-      // For demo: accept any password for the same email
-      const isValidPassword = password === "password123"; // TODO: use bcrypt
+  const existingUser = await prisma.user.findUnique({
+    where: { email: input.email },
+  });
+  if (existingUser) {
+    throw new HttpError(409, "Email already registered", "EMAIL_TAKEN");
+  }
 
-      if (!isValidPassword) {
-        return res.status(401).json({ error: "Invalid credentials" });
-      }
+  const slugBase =
+    input.slug ||
+    input.institutionName
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "");
 
-      // Get the first tenant user relationship
-      const tenantUser = user.tenantUsers[0];
+  const existingSlug = await prisma.institution.findUnique({
+    where: { slug: slugBase },
+  });
+  if (existingSlug) {
+    throw new HttpError(409, "Institution slug already exists", "SLUG_TAKEN");
+  }
 
-      if (!tenantUser) {
-        return res.status(401).json({ error: "User has no tenant assignment" });
-      }
+  const passwordHash = await bcrypt.hash(input.password, 10);
+  const plan = getPlan(input.subscriptionPlan);
 
-      // Generate JWT with tenant context
-      const token = generateToken({
+  const created = await prisma.$transaction(async (tx) => {
+    const institution = await tx.institution.create({
+      data: {
+        name: input.institutionName,
+        slug: slugBase,
+        subscriptionPlan: plan.name,
+      },
+    });
+
+    await tx.tenantSettings.create({
+      data: {
+        institutionId: institution.id,
+        schedulingPeriod: input.schedulingPeriod || "monthly",
+        deliveryModes: ["online", "onsite", "hybrid"],
+        sessionTypes: ["reguler", "private", "praktikum"],
+      },
+    });
+
+    await tx.featureFlag.create({ data: { institutionId: institution.id } });
+
+    await tx.tenantRole.create({
+      data: {
+        institutionId: institution.id,
+        name: "ADMIN",
+        permissions: ["*"],
+      },
+    });
+
+    const user = await tx.user.create({
+      data: {
+        email: input.email,
+        name: input.name || input.institutionName,
+        passwordHash,
+      },
+    });
+
+    const tenantUser = await tx.tenantUser.create({
+      data: {
         userId: user.id,
-        institutionId: tenantUser.institutionId,
-        role: tenantUser.role,
-      });
+        institutionId: institution.id,
+        role: "ADMIN",
+      },
+    });
 
-      return res.json({
-        token,
-        user: {
-          id: user.id,
-          email: user.email,
-          name: user.name,
-        },
-        tenant: {
-          institutionId: tenantUser.institutionId,
-          institutionName: tenantUser.institution.name,
-          role: tenantUser.role,
-        },
-      });
-    } catch (error) {
-      next(error);
-    }
+    return { institution, user, tenantUser };
+  });
+
+  const token = generateToken({
+    userId: created.user.id,
+    institutionId: created.institution.id,
+    role: created.tenantUser.role,
+  });
+
+  await logAudit({
+    institutionId: created.institution.id,
+    performedBy: created.user.id,
+    action: "TENANT_REGISTERED",
+    entityType: "Institution",
+    entityId: created.institution.id,
+    req,
+  });
+
+  res.status(201).json({
+    token,
+    user: {
+      id: created.user.id,
+      email: created.user.email,
+      name: created.user.name,
+    },
+    tenant: {
+      institutionId: created.institution.id,
+      institutionName: created.institution.name,
+      role: created.tenantUser.role,
+      subscriptionPlan: created.institution.subscriptionPlan,
+    },
+  });
+});
+
+const loginSchema = z.object({
+  email: z.string().email(),
+  password: z.string().min(1),
+});
+
+router.post("/login", async (req, res) => {
+  const input = loginSchema.parse(req.body);
+
+  const user = await prisma.user.findUnique({
+    where: { email: input.email },
+    include: {
+      tenantUsers: { include: { institution: true } },
+    },
+  });
+
+  if (!user || !user.passwordHash) {
+    throw new HttpError(401, "Invalid credentials", "INVALID_CREDENTIALS");
   }
-);
 
-// POST /api/auth/register - Create new tenant and user
-router.post(
-  "/register",
-  [
-    body("email").isEmail().withMessage("Valid email required"),
-    body("password").notEmpty().withMessage("Password required"),
-    body("institutionName").notEmpty().withMessage("Institution name required"),
-    body("role").isIn(["ADMIN", "INSTRUCTOR", "TEACHER", "VIEWER"]),
-  ],
-  async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const { email, password, institutionName, role } = req.body;
-
-      // Check if user already exists
-      const existingUser = await prisma.user.findUnique({
-        where: { email },
-      });
-
-      if (existingUser) {
-        return res.status(409).json({ error: "User already exists" });
-      }
-
-      // Start a transaction to create user, institution, and tenant relationship
-      const result = await prisma.$transaction(async (tx) => {
-        // 1. Create the institution
-        const institution = await tx.institution.create({
-          data: {
-            name: institutionName,
-            slug: institutionName.toLowerCase().replace(/\s+/g, "-"),
-          },
-        });
-
-        // 2. Create the user
-        const user = await tx.user.create({
-          data: {
-            email,
-            name: institutionName,
-          },
-        });
-
-        // 3. Create the tenant user relationship
-        const tenantUser = await tx.tenantUser.create({
-          data: {
-            userId: user.id,
-            institutionId: institution.id,
-            role,
-          },
-        });
-
-        return { user, tenantUser, institution };
-      });
-
-      // Generate token for the new user
-      const token = generateToken({
-        userId: result.user.id,
-        institutionId: result.tenantUser.institutionId,
-        role: result.tenantUser.role,
-      });
-
-      return res.status(201).json({
-        token,
-        user: {
-          id: result.user.id,
-          email: result.user.email,
-          name: result.user.name,
-        },
-        tenant: {
-          institutionId: result.tenantUser.institutionId,
-          institutionName: result.institution.name,
-          role: result.tenantUser.role,
-        },
-      });
-    } catch (error) {
-      next(error);
-    }
+  const valid = await bcrypt.compare(input.password, user.passwordHash);
+  if (!valid) {
+    throw new HttpError(401, "Invalid credentials", "INVALID_CREDENTIALS");
   }
-);
+
+  const tenantUser = user.tenantUsers.find(
+    (tu) => tu.institution.status === "ACTIVE"
+  );
+  if (!tenantUser) {
+    throw new HttpError(401, "User has no active tenant assignment", "NO_TENANT");
+  }
+
+  const token = generateToken({
+    userId: user.id,
+    institutionId: tenantUser.institutionId,
+    role: tenantUser.role,
+  });
+
+  await logAudit({
+    institutionId: tenantUser.institutionId,
+    performedBy: user.id,
+    action: "LOGIN",
+    entityType: "User",
+    entityId: user.id,
+    req,
+  });
+
+  res.json({
+    token,
+    user: { id: user.id, email: user.email, name: user.name },
+    tenant: {
+      institutionId: tenantUser.institutionId,
+      institutionName: tenantUser.institution.name,
+      role: tenantUser.role,
+      subscriptionPlan: tenantUser.institution.subscriptionPlan,
+    },
+  });
+});
+
+router.get("/me", authenticate, async (req, res) => {
+  res.json({ user: req.user });
+});
 
 export default router;
